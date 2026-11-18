@@ -15,6 +15,7 @@ const int DEFAULT_DIM = 5;
 const int DEFAULT_WRL = 10;
 const int DEFAULT_HGT = 10;
 const int DEFAULT_MDT = 5;
+const double DEFAULT_SIM = 0.60;
 const int MAX_ITERATE = 1000;
 const unsigned int DEFAULT_RNG = 17;
 
@@ -37,6 +38,8 @@ void help() {
       << "\t--ap<xs>    : Set of propositional given in the form '[p,q,...]'.\n"
       << "\n\t          : Default is a set '[p1,..,pn]' with n the log2 of the"
       << "\n\t          : dimension of the generated formual.\n"
+      << "\t--threshold : Maximum similarity treshold for rows and coloumns"
+      << "\n\t          : Defualt is " << DEFAULT_SIM << "\n"
       << "\t--seed <x>  : Integer number used to init the random generator."
       << "\n\t          : Default is " << DEFAULT_RNG << "\n";
   exit(1);
@@ -103,12 +106,16 @@ double cosine_similarity(
 // Checking whether the last row, so last formula, generated is semantically
 // similar to all of its predecessor, this is due by checking if the cosine
 // similarity is higher than a treshold
-bool row_similarity(const std::vector<std::vector<int>>& matrix, int i) {
+bool row_similarity(
+  const std::vector<std::vector<int>>& matrix, 
+  int i,
+  double threshold) {
+
   double row_sim = 0;
   
   for (int k = 0; k < i; ++k) {
     row_sim = cosine_similarity(matrix[k], matrix[i], i + 1);
-    if (row_sim >= 0.99) {
+    if (row_sim >= threshold) {
       return true;
     }
   }
@@ -117,9 +124,13 @@ bool row_similarity(const std::vector<std::vector<int>>& matrix, int i) {
 }
 
 // Checking whether the last column, so last model, generated is semantically
-// similar to all of its predecessor, everythind is done in the same way as
+// similar to all of its predecessor, everything is done in the same way as
 // for row_similarity
-bool col_similarity(const std::vector<std::vector<int>>& matrix, int i) {
+bool col_similarity(
+  const std::vector<std::vector<int>>& matrix, 
+  int i, 
+  float sim_threshold) {
+  
   double col_sim;
   std::vector<int> target_col;
   
@@ -135,7 +146,7 @@ bool col_similarity(const std::vector<std::vector<int>>& matrix, int i) {
     } 
 
     col_sim = cosine_similarity(k_col, target_col, i + 1);
-    if (col_sim >= 0.99) {
+    if (col_sim >= sim_threshold) {
       return true;
     }
   }
@@ -151,6 +162,7 @@ int main(int argc, char **argv) {
   int dim = DEFAULT_DIM, worlds = DEFAULT_WRL;
   int height = DEFAULT_HGT, md = DEFAULT_MDT;
   int edges = DEFAULT_WRL;
+  double sim_threshold = DEFAULT_SIM;
   std::vector<std::string> ap;
   bool ap_set = false;
 
@@ -182,6 +194,13 @@ int main(int argc, char **argv) {
       try {
         md = std::stoi(argv[++i]);
       } catch (const std::invalid_argument& e) {
+        std::cerr << "Invalid argument: " << e.what() << "\n";
+        exit(1);
+      }
+    } else if (std::strcmp(argv[i], "--threshold") == 0) {
+      try{
+        sim_threshold = std::stod(argv[++i]);
+      } catch (const std::invalid_argument &e) {
         std::cerr << "Invalid argument: " << e.what() << "\n";
         exit(1);
       }
@@ -253,8 +272,8 @@ int main(int argc, char **argv) {
 
       sim_f = false;
       sim_m = false;
-      row_sim = row_similarity(matrix, i);
-      col_sim = col_similarity(matrix, i);
+      row_sim = row_similarity(matrix, i, sim_threshold);
+      col_sim = col_similarity(matrix, i, sim_threshold);
 
       if (!row_sim && !col_sim) {
         break;
