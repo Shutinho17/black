@@ -146,6 +146,7 @@ configure_file(include/black/support/config.hpp.in ${CMAKE_BINARY_DIR}/include/b
 set (
   LIB_SRC
   src/logic/logic.cpp
+  src/logic/nnf.cpp
   src/logic/semantics.cpp
   src/logic/prettyprint.cpp
   src/logic/lex.cpp
@@ -190,6 +191,7 @@ set (
   include/black/logic/cnf.hpp
   include/black/logic/lex.hpp
   include/black/logic/logic.hpp
+  include/black/logic/nnf.hpp
   include/black/logic/parser.hpp
   include/black/logic/past_remover.hpp
   include/black/logic/prettyprint.hpp
@@ -215,7 +217,9 @@ set (
 #
 add_library (black ${LIB_SRC} ${LIB_HEADERS})
 
-target_link_libraries(black PRIVATE fmt::fmt tsl::hopscotch_map)
+target_link_libraries(
+  black PRIVATE fmt::fmt tsl::hopscotch_map Boost::headers Threads::Threads
+)
 target_include_directories(black PUBLIC  
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include>

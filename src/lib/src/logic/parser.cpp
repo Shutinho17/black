@@ -212,9 +212,9 @@ namespace black_internal
       case binary::type::disjunction:
         return 20;
       case binary::type::implication:
-        return 40;
+        return 15;
       case binary::type::iff:        
-        return 40;
+        return 10;
       case binary::type::until:      
         return 50;
       case binary::type::release:    
@@ -231,6 +231,12 @@ namespace black_internal
     black_unreachable();
   }
 
+  static bool is_right_associative(token const&tok)
+  {
+    binary::type t = *tok.data<binary::type>();
+    return t != binary::type::conjunction && t != binary::type::disjunction;
+  }
+
   std::optional<formula> 
   parser::_parser_t::parse_binary_rhs(int prec, formula lhs) {
     while(1) {
@@ -240,11 +246,13 @@ namespace black_internal
       token op = *consume();
 
       std::optional<formula> rhs = parse_primary();
+      if(rhs && is_right_associative(op))
+        rhs = parse_binary_rhs(*precedence(op), *rhs);
       if(!rhs)
         return error("Expected right operand to binary operator");
 
       if(!peek() || precedence(op) < precedence(*peek())) {
-        rhs = parse_binary_rhs(prec + 1, *rhs);
+        rhs = parse_binary_rhs(*precedence(op) + 1, *rhs);
         if(!rhs)
           return error("Expected right operand to binary operator");
       }
@@ -568,7 +576,7 @@ namespace black_internal
         return error("Expected right operand to binary function symbol");
 
       if(!peek() || func_precedence(op) < func_precedence(*peek())) {
-        rhs = parse_term_binary_rhs(prec + 1, *rhs);
+        rhs = parse_term_binary_rhs(*func_precedence(op) + 1, *rhs);
         if(!rhs)
           return error("Expected right operand to binary function symbol");
       }
@@ -606,9 +614,9 @@ namespace black_internal
     );
 
     consume();
-    std::optional<term> t = parse_term();
+    std::optional<term> t = parse_term_primary();
     if(!t)
-      return {};
+      return error("Expected operand to unary minus");
     return negative(*t);
   }
 
