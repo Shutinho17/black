@@ -74,6 +74,9 @@ std::vector<std::string> parse_ap(std::string str_ap) {
 // it means that our model checking is false leading to a 0 in the matrix.
 // If the tribool answer is false, the opposite occur, so 1 is returned.
 int eval(black::formula f, rand_model m, scope& xi, solver& slv) {
+  size_t k_max = std::numeric_limits<size_t>::max();
+  std::optional<std::chrono::seconds> timeout(10);
+
   std::optional<black::formula> fs = m.ltl_encoding && !(f);
   black::tribool answer = slv.solve(xi, *fs, false);
 
