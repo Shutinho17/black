@@ -106,24 +106,61 @@ double cosine_similarity(
   return numerator / (std::sqrt(sum_a) * std::sqrt(sum_b));
 }
 
-// Checking whether the last row, so last formula, generated is semantically
-// similar to all of its predecessor, this is due by checking if the cosine
-// similarity is higher than a treshold
-bool row_similarity(
-  const std::vector<std::vector<int>>& matrix, 
-  int i,
+std::vector<int> clustering(
+  std::vector<std::vector<int>> active_el, 
   double threshold) {
+    int n = active_el.size();
+    std::vector<bool> in_cluster(n, false);
+    std::vector<int> representative;
 
-  double row_sim = 0;
-  
-  for (int k = 0; k < i; ++k) {
-    row_sim = cosine_similarity(matrix[k], matrix[i], i + 1);
-    if (row_sim >= threshold) {
-      return true;
+    for (int i = 0; i < n; ++i) {
+      if (in_cluster[i]) {
+        continue;
+      } 
+
+      in_cluster[i] = true;
+      for (int j = i + 1; j < n; ++j){
+        if (in_cluster[j]) {
+          continue;
+        }
+        if (cosine_similarity(active_el[i], active_el[j], active_el[i].size()) 
+            >= threshold) {
+              in_cluster[j] = true;
+        }
+      }
     }
+
+    return representative;
   }
 
-  return false;
+
+bool reduce_rows(
+  const std::vector<std::vector<int>>& matrix, 
+  std::vector<int>& rows,
+  const std::vector<int>& cols,
+  double threshold) {
+    std::vector<std::vector<int>> active_rows;
+
+    for (size_t i = 0; i < rows.size(); ++i){
+      std::vector<int> r_temp;
+      for (size_t j = 0; j < cols.size(); ++j) {
+        r_temp.push_back(matrix[rows[i]][cols[j]]);
+      }
+      active_rows.push_back(r_temp);
+    }
+
+    std::vector<int> representative = clustering(active_rows, threshold);
+    if (representative.size() == rows.size()) {
+      return false;
+    }
+
+    std::vector<int> new_rows;
+    for (size_t i = 0; i < representative.size(); ++i) {
+      new_rows.push_back(rows[representative[i]]);
+    }
+    rows = new_rows;
+    
+    return true;
 }
 
 // Checking whether the last column, so last model, generated is semantically
@@ -252,6 +289,33 @@ int main(int argc, char **argv) {
   formulas.reserve(dim);
   models.reserve(dim);
 
+  // Creation of dim formulas and dim models
+  for (int i = 0; i < dim; ++i) {
+    formulas.push_back(random_ltl_formula(gen, sigma, height, md, ap));
+    models.push_back(random_model(gen, sigma, worlds, edges, ap));
+  }
+
+  for (int i = 0; i < dim; ++i) {
+    for (int j = 0; j < dim; ++j) {
+      matrix[i][j] = eval(formulas[i], models[j], xi, slv);
+    }
+  }
+
+  // Matrix's indexs for similarity checks 
+  std::vector<int> rows(dim), cols(dim);
+  std::iota(rows.begin(), rows.end(), 0);
+  std::iota(cols.begin(), cols.end(), 0);
+
+  bool m_changes = true;
+  bool r_changes, c_changes;
+
+  while(m_changes) {
+    r_changes = reduce_rows(matrix, rows, cols, sim_threshold);
+    // c_changes = FUNZIONE CHE CONTROLLA CAMBIAMENTI COLL
+
+    m_changes = r_changes || c_changes;
+  }
+
   for (int i = 0; i < dim; ++i) {
     formulas.push_back(random_ltl_formula(gen, sigma, height, md, ap));
     models.push_back(random_model(gen, sigma, worlds, edges, ap));
@@ -261,18 +325,6 @@ int main(int argc, char **argv) {
     bool sim_f = true, sim_m = true;
 
     while(iterations < MAX_ITERATE) {
-      if (sim_f) {
-        for (int j = 0; j <= i; ++j) {
-          matrix[i][j] = eval(formulas[i], models[j], xi, slv);
-        }
-      }
-      if (sim_m) {
-        for (int j = 0; j <= i; ++j) {
-          if (j == i && sim_f) continue;
-          matrix[j][i] = eval(formulas[j], models[i], xi, slv);  
-        }
-      }
-
       sim_f = false;
       sim_m = false;
       row_sim = row_similarity(matrix, i, sim_threshold);
@@ -294,15 +346,11 @@ int main(int argc, char **argv) {
 
       iterations++;
     }
-
-    if (iterations == MAX_ITERATE) {
-      std::cout << "Riga o colonna simile \n";
-    }
   }
 
-  for (const auto& row : matrix) {
-    for (int value : row) {
-      std::cout << "\t" << value;
+  for (int r : rows) {
+    for (int c : cols) {
+      std::cout << "\t" << matrix[r][c];
     }
     std::cout << "\n";
   }
