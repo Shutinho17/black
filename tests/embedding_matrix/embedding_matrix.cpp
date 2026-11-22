@@ -75,10 +75,10 @@ std::vector<std::string> parse_ap(std::string str_ap) {
 // If the tribool answer is false, the opposite occur, so 1 is returned.
 int eval(black::formula f, rand_model m, scope& xi, solver& slv) {
   size_t k_max = std::numeric_limits<size_t>::max();
-  std::optional<std::chrono::seconds> timeout(10);
+  std::optional<std::chrono::seconds> timeout(60);
 
   std::optional<black::formula> fs = m.ltl_encoding && !(f);
-  black::tribool answer = slv.solve(xi, *fs, false);
+  black::tribool answer = slv.solve(xi, *fs, false, k_max, timeout);
 
   if (answer == true) {
     return 0;
@@ -119,6 +119,7 @@ std::vector<int> clustering(
       } 
 
       in_cluster[i] = true;
+      representative.push_back(i);
       for (int j = i + 1; j < n; ++j){
         if (in_cluster[j]) {
           continue;
@@ -139,6 +140,7 @@ bool reduce_rows(
   std::vector<int>& rows,
   const std::vector<int>& cols,
   double threshold) {
+
     std::vector<std::vector<int>> active_rows;
 
     for (size_t i = 0; i < rows.size(); ++i){
@@ -163,38 +165,35 @@ bool reduce_rows(
     return true;
 }
 
-// Checking whether the last column, so last model, generated is semantically
-// similar to all of its predecessor, everything is done in the same way as
-// for row_similarity
-bool col_similarity(
+bool reduce_cols(
   const std::vector<std::vector<int>>& matrix, 
-  int i, 
-  float sim_threshold) {
-  
-  double col_sim;
-  std::vector<int> target_col;
-  
-  for (int k = 0; k <= i; ++k) {
-    target_col.push_back(matrix[k][i]);
-  }
+  const std::vector<int>& rows,
+  std::vector<int>& cols,
+  double threshold) {
+    std::vector<std::vector<int>> active_cols;
 
-
-  for (int k = 0; k < i; ++k) {
-    std::vector<int> k_col;
-    for (int j = 0; j <= i; ++j) {
-      k_col.push_back(matrix[j][k]);
-    } 
-
-    col_sim = cosine_similarity(k_col, target_col, i + 1);
-    if (col_sim >= sim_threshold) {
-      return true;
+    for (size_t i = 0; i < cols.size(); ++i) {
+      std::vector<int> c_temp;
+      for(size_t j = 0; j < rows.size(); ++j) {
+        c_temp.push_back(matrix[rows[j]][cols[i]]);
+      }
+      active_cols.push_back(c_temp);
     }
+
+    std::vector<int> representative = clustering(active_cols, threshold);
+    if (representative.size() == cols.size()) {
+      return false;
+    }
+
+    std::vector<int> new_cols;
+    for (size_t i = 0; i < representative.size(); ++i) {
+      new_cols.push_back(cols[representative[i]]);
+    }
+    cols = new_cols;
+    
+    return true;
+
   }
-
-  return false;
-}
-
-// Aggiungere funzioni di controllo similarity di formule e modelli?
 
 int main(int argc, char **argv) {
   std::mt19937 gen((std::random_device())());
@@ -275,7 +274,7 @@ int main(int argc, char **argv) {
     }
   }
 
-  std::uniform_int_distribution<> distrib(dim, dim * dim);
+  std::uniform_int_distribution<> distrib(worlds, worlds * worlds);
   edges = distrib(gen);
 
   alphabet sigma;
@@ -298,6 +297,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < dim; ++i) {
     for (int j = 0; j < dim; ++j) {
       matrix[i][j] = eval(formulas[i], models[j], xi, slv);
+      std::cerr << "Cella:" << i << ", " << j << "\n";
     }
   }
 
@@ -311,41 +311,9 @@ int main(int argc, char **argv) {
 
   while(m_changes) {
     r_changes = reduce_rows(matrix, rows, cols, sim_threshold);
-    // c_changes = FUNZIONE CHE CONTROLLA CAMBIAMENTI COLL
+    c_changes = reduce_cols(matrix, rows, cols, sim_threshold);
 
     m_changes = r_changes || c_changes;
-  }
-
-  for (int i = 0; i < dim; ++i) {
-    formulas.push_back(random_ltl_formula(gen, sigma, height, md, ap));
-    models.push_back(random_model(gen, sigma, worlds, edges, ap));
-
-    int iterations = 0;
-    bool row_sim, col_sim;
-    bool sim_f = true, sim_m = true;
-
-    while(iterations < MAX_ITERATE) {
-      sim_f = false;
-      sim_m = false;
-      row_sim = row_similarity(matrix, i, sim_threshold);
-      col_sim = col_similarity(matrix, i, sim_threshold);
-
-      if (!row_sim && !col_sim) {
-        break;
-      }
-      if (row_sim) {
-        sim_f = true;
-        formulas.pop_back();
-        formulas.push_back(random_ltl_formula(gen, sigma, height, md, ap));
-      }
-      if (col_sim) {
-        sim_m = true;
-        models.pop_back();
-        models.push_back(random_model(gen, sigma, worlds, edges, ap));
-      }
-
-      iterations++;
-    }
   }
 
   for (int r : rows) {
