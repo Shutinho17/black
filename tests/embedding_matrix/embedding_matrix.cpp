@@ -8,6 +8,9 @@
 #include <random>
 #include <cstring>
 #include <cmath>
+#include <thread>
+#include <atomic>
+#include <algorithm>
 
 using namespace black;
 
@@ -15,9 +18,12 @@ const int DEFAULT_DIM = 5;
 const int DEFAULT_WRL = 10;
 const int DEFAULT_HGT = 10;
 const int DEFAULT_MDT = 5;
+const int DEFAULT_TRD = 10;
 const double DEFAULT_SIM = 0.60;
 const int MAX_ITERATE = 1000;
 const unsigned int DEFAULT_RNG = 17;
+
+const size_t TRD_CELLS = 1;
 
 [[ noreturn ]] void help();
 std::vector<std::string> parse_ap(std::string);
@@ -73,9 +79,12 @@ std::vector<std::string> parse_ap(std::string str_ap) {
 // Model checking operation on 'm AND !(f)'. If the tribool answer is true, then 
 // it means that our model checking is false leading to a 0 in the matrix.
 // If the tribool answer is false, the opposite occur, so 1 is returned.
-int eval(black::formula f, rand_model m, scope& xi, solver& slv) {
-  size_t k_max = std::numeric_limits<size_t>::max();
-  std::optional<std::chrono::seconds> timeout(60);
+int eval(black::formula f, rand_model m, alphabet& sigma) {
+  scope xi(sigma);
+  solver slv;
+
+  size_t k_max = 50;
+  std::optional<std::chrono::seconds> timeout(600);
 
   std::optional<black::formula> fs = m.ltl_encoding && !(f);
   black::tribool answer = slv.solve(xi, *fs, false, k_max, timeout);
@@ -200,7 +209,7 @@ int main(int argc, char **argv) {
   unsigned int s = DEFAULT_RNG;
   int dim = DEFAULT_DIM, worlds = DEFAULT_WRL;
   int height = DEFAULT_HGT, md = DEFAULT_MDT;
-  int edges = DEFAULT_WRL;
+  int edges = DEFAULT_WRL, nthreads = DEFAULT_TRD;
   double sim_threshold = DEFAULT_SIM;
   std::vector<std::string> ap;
   bool ap_set = false;
@@ -277,16 +286,15 @@ int main(int argc, char **argv) {
   std::uniform_int_distribution<> distrib(worlds, worlds * worlds);
   edges = distrib(gen);
 
-  alphabet sigma;
+  alphabet sigma{alphabet_mode::concurrent};
   std::vector<black::formula> formulas;
   std::vector<black::rand_model> models;
   std::vector<std::vector<int>> matrix(dim, std::vector<int>(dim, 0));
 
-  scope xi(sigma);
-  solver slv;
-
   formulas.reserve(dim);
   models.reserve(dim);
+
+  std::vector<std::thread> threads;
 
   // Creation of dim formulas and dim models
   for (int i = 0; i < dim; ++i) {
@@ -294,11 +302,36 @@ int main(int argc, char **argv) {
     models.push_back(random_model(gen, sigma, worlds, edges, ap));
   }
 
-  for (int i = 0; i < dim; ++i) {
-    for (int j = 0; j < dim; ++j) {
-      matrix[i][j] = eval(formulas[i], models[j], xi, slv);
-      std::cerr << "Cella:" << i << ", " << j << "\n";
-    }
+  const size_t chunk_dim = (dim + TRD_CELLS -1) / TRD_CELLS;
+  const size_t total_tasks = dim * chunk_dim;
+  std::atomic<size_t> next_task{0};
+
+
+  for (int t = 0; t < nthreads; ++t) {
+    threads.push_back(std::thread([&, t]() {
+      while (true) {
+        size_t task = next_task.fetch_add(1, std::memory_order_relaxed);
+        if (task >= total_tasks) {
+          break;
+        }
+        
+        size_t i = task / chunk_dim;
+        size_t chunk = task % chunk_dim;
+        size_t j_start = chunk * TRD_CELLS;
+        size_t j_end = std::min(j_start + TRD_CELLS, 
+                                static_cast<size_t>(dim));
+        
+        for (size_t j = j_start; j < j_end; ++j) {
+          matrix[i][j] = eval(formulas[i], models[j], sigma);
+          std::cerr << "Cella:" << i << ", " << j << "\n";
+      
+        }
+      }
+    }));
+  }
+
+  for (size_t t = 0; t < threads.size(); ++t) {
+    threads[t].join();
   }
 
   // Matrix's indexs for similarity checks 
