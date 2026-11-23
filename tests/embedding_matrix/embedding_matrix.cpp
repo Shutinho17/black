@@ -1,10 +1,13 @@
 #include <black/logic/parser.hpp>
 #include <black/logic/logic.hpp>
 #include <black/solver/solver.hpp>
+#include <black/logic/prettyprint.hpp>
 #include <black/internal/debug/random_formula.hpp>
 #include <black/internal/debug/random_models.hpp>
+#include <nlohmann/json.hpp>
 
 #include <iostream>
+#include <fstream>
 #include <random>
 #include <cstring>
 #include <cmath>
@@ -13,6 +16,7 @@
 #include <algorithm>
 
 using namespace black;
+using json = nlohmann::json;
 
 const int DEFAULT_DIM = 5;
 const int DEFAULT_WRL = 10;
@@ -126,6 +130,7 @@ std::vector<int> clustering(
     std::vector<bool> in_cluster(n, false);
     std::vector<int> representative;
 
+
     for (int i = 0; i < n; ++i) {
       if (in_cluster[i]) {
         continue;
@@ -137,8 +142,11 @@ std::vector<int> clustering(
         if (in_cluster[j]) {
           continue;
         }
-        if (cosine_similarity(active_el[i], active_el[j], active_el[i].size()) 
-            >= threshold) {
+        double cs = 
+          cosine_similarity(active_el[i], active_el[j], active_el[i].size());
+        if ((cs > threshold) 
+            || (abs(cs - threshold) < std::numeric_limits<double>::epsilon()))
+            {
               in_cluster[j] = true;
         }
       }
@@ -215,6 +223,42 @@ bool reduce_cols(
 
   }
 
+json serialize_embedding(
+  const std::vector<std::vector<int>>& matrix,
+  const std::vector<int>& rows,
+  const std::vector<int>& cols,
+  const std::vector<black::formula>& formulas,
+  const std::vector<black::rand_model>& models) {
+    json j;
+
+    j["formulas"] = json::array();
+    for (int r : rows) {
+      j["formulas"].push_back({
+        {"index", r}, 
+        {"ltl_encoding", to_string(formulas[r])}
+      });
+    }
+
+    j["models"] = json::array();
+    for (int c : cols) {
+      j["models"].push_back({
+        {"index", c}, 
+        {"ltl_encoding", to_string(models[c].ltl_encoding)}
+      });
+    }
+
+    j["matrix"] = json::array();
+    for (int r : rows) {
+      json row = json::array();
+      for (int c : cols) {
+        row.push_back(matrix[r][c]);
+      }
+      j["matrix"].push_back(row);
+    }
+
+  return j;
+}
+
 int main(int argc, char **argv) {
   std::mt19937 gen((std::random_device())());
   unsigned int s = DEFAULT_RNG;
@@ -224,6 +268,7 @@ int main(int argc, char **argv) {
   double sim_threshold = DEFAULT_SIM;
   std::vector<std::string> ap;
   bool ap_set = false;
+  std::string json_path = "embedding.json";
 
   // Parsing CLI arguments
   int i=1;
@@ -360,6 +405,15 @@ int main(int argc, char **argv) {
 
     m_changes = r_changes || c_changes;
   }
+
+  json out = serialize_embedding(matrix, rows, cols, formulas, models);
+
+  std::ofstream file(json_path);
+  if (!file) {
+    std::cerr << "Cannot open output file: " << json_path << "\n";
+    return 1;
+  }
+  file << out.dump(2) << "\n";
 
   for (int r : rows) {
     for (int c : cols) {
