@@ -34,20 +34,20 @@ void help() {
       << "\nUsage embedding_matrix [options]\n"
       << "\nOptions:\n"
       << "\t--dim <x>   : Number of formulas and models wanted, must be x>0."
-      << "\n\t          : Default is " << DEFAULT_DIM << "\n"
+      << "\n\t            : Default is " << DEFAULT_DIM << "\n"
       << "\t--worlds <x>: Maximum number of worlds in each model, must be x>0"
-      << "\n\t          : Default is " << DEFAULT_WRL << "\n"
+      << "\n\t            : Default is " << DEFAULT_WRL << "\n"
       << "\t--height <x>: Maximum height of each formula, must be x>0."
-      << "\n\t          : Default is " << DEFAULT_HGT << "\n"
+      << "\n\t            : Default is " << DEFAULT_HGT << "\n"
       << "\t--md <x>    : Maximum modal depth of each formula, must be x>0."
-      << "\n\t          : Default is " << DEFAULT_MDT << "\n"
-      << "\t--ap<xs>    : Set of propositional given in the form '[p,q,...]'.\n"
-      << "\n\t          : Default is a set '[p1,..,pn]' with n the log2 of the"
-      << "\n\t          : dimension of the generated formual.\n"
+      << "\n\t            : Default is " << DEFAULT_MDT << "\n"
+      << "\t--ap<xs>    : Set of propositional given in the form '[p,q,...]'."
+      << "\n\t            : Default is a set '[p1,..,pn]' with n  as the log2"
+      << "\n\t            : of the dimension of the generated formual.\n"
       << "\t--threshold : Maximum similarity treshold for rows and coloumns"
-      << "\n\t          : Defualt is " << DEFAULT_SIM << "\n"
+      << "\n\t            : Defualt is " << DEFAULT_SIM << "\n"
       << "\t--seed <x>  : Integer number used to init the random generator."
-      << "\n\t          : Default is " << DEFAULT_RNG << "\n";
+      << "\n\t            : Default is " << DEFAULT_RNG << "\n";
   exit(1);
 }
 
@@ -115,6 +115,10 @@ double cosine_similarity(
   return numerator / (std::sqrt(sum_a) * std::sqrt(sum_b));
 }
 
+// Clustering function, only the remaining rows (or coloums) are checked and 
+// the first not assigned to anything becomes the representative of its cluster
+// meanwhile all of the others gets the status 'assigned' iff the cosine 
+// similarity function (see above) return a value ge than the threshold.
 std::vector<int> clustering(
   std::vector<std::vector<int>> active_el, 
   double threshold) {
@@ -143,7 +147,11 @@ std::vector<int> clustering(
     return representative;
   }
 
-
+// Function that permits to reduce the number of rows based on clustering 
+// function (see above). In particoular based on indexes vectors rows and cols
+// we select only those rows that are seen as representative of their cluster
+// thus reducing the number of actually useful rows. A 'true' boolean value 
+// is returned when something has changed.
 bool reduce_rows(
   const std::vector<std::vector<int>>& matrix, 
   std::vector<int>& rows,
@@ -174,6 +182,9 @@ bool reduce_rows(
     return true;
 }
 
+// Same thing as reduce_rows function, using indexes we start reducing coloumns
+// that are too similar to each other, returning a boolean value 'true' when
+// something has changed.
 bool reduce_cols(
   const std::vector<std::vector<int>>& matrix, 
   const std::vector<int>& rows,
@@ -302,11 +313,12 @@ int main(int argc, char **argv) {
     models.push_back(random_model(gen, sigma, worlds, edges, ap));
   }
 
+  // Chunks for balancing threads load
   const size_t chunk_dim = (dim + TRD_CELLS -1) / TRD_CELLS;
   const size_t total_tasks = dim * chunk_dim;
   std::atomic<size_t> next_task{0};
 
-
+  // Matrix evaluation
   for (int t = 0; t < nthreads; ++t) {
     threads.push_back(std::thread([&, t]() {
       while (true) {
@@ -334,7 +346,7 @@ int main(int argc, char **argv) {
     threads[t].join();
   }
 
-  // Matrix's indexs for similarity checks 
+  // Matrix's indexes for similarity checks 
   std::vector<int> rows(dim), cols(dim);
   std::iota(rows.begin(), rows.end(), 0);
   std::iota(cols.begin(), cols.end(), 0);
