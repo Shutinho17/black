@@ -42,7 +42,11 @@ target_link_libraries(random_models_generator PRIVATE black)
 
 add_executable(embedding_matrix
         embedding_matrix/embedding_matrix.cpp)
-target_link_libraries(embedding_matrix PRIVATE black)       
+target_link_libraries(embedding_matrix PRIVATE black)  
+
+add_executable(hybrid_solver
+        hybrid_solver/hybrid_solver.cpp)
+target_link_libraries(hybrid_solver PRIVATE black) 
 
 add_custom_target(ltlfmt
   DEPENDS lia lra euf euflia)
@@ -70,7 +74,7 @@ target_link_libraries(rts PRIVATE black fmt::fmt)
 
 set_target_properties(
   crscounter_generator random_formulas_generator ltlfmt lia lra euf euflia rts
-  random_models_generator embedding_matrix
+  random_models_generator embedding_matrix hybrid_solver
   PROPERTIES 
   EXCLUDE_FROM_ALL TRUE
 )

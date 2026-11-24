@@ -268,7 +268,7 @@ int main(int argc, char **argv) {
   double sim_threshold = DEFAULT_SIM;
   std::vector<std::string> ap;
   bool ap_set = false;
-  std::string json_path = "embedding.json";
+  std::string json_path = "./build/tests/embedding.json";
 
   // Parsing CLI arguments
   int i=1;
