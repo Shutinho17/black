@@ -2,6 +2,7 @@
 #include <black/logic/logic.hpp>
 #include <black/solver/solver.hpp>
 #include <black/logic/prettyprint.hpp>
+#include <black/support/tribool.hpp>
 #include <black/internal/debug/random_formula.hpp>
 #include <nlohmann/json.hpp>
  
@@ -12,32 +13,208 @@
 #include <random>
 #include <string>
 #include <vector>
+#include <filesystem>
  
 using namespace black;
 using json = nlohmann::json;
+namespace fs = std::filesystem;
 
-const std::string JSON_PATH = "embedding.json";
-const size_t NUM_MDL = 8;
-const int NUM_FRM = 10;
-const int MIN_HGT = 1;
-const int MAX_HGT = 5;
-const int DEFAULT_MDT = 2;
+const std::string MATRIX_PATH = "./build/tests/embedding.json";
+const std::string TRACES_PATH = "./build/tests/json_traces/";
+
+const size_t NUM_MDL = 32;               // Number of models choosen
+// Numbers of formulas generated for each height
+const int NUM_FRM = 10;                 
+
+// Min to Max height, along with a fixed max number of modal operator
+const int MIN_HGT = 10;
+const int MAX_HGT = 100;
+const int DEFAULT_MDT = 25;
+
 const unsigned int DEFAULT_RNG = 17;
 const std::vector<std::string> AP = {"p", "q", "r"};
 
+using state_t = std::unordered_map<std::string, black::tribool>;
+
+struct trace_t {
+  size_t size;
+  std::vector<state_t> states;
+};
+
+
+// Class that permits implementation of a trace checker. Implementation of many
+// static function that already exists in frontend/tracecheck.cpp
+class trace_checker {
+public:
+  explicit trace_checker(const trace_t &t) : trace(t) { }
+ 
+  // Truth of `f` in the first state of the trace
+  bool check(black::formula f) { return check(f, 0); }
+ 
+private:
+  const trace_t &trace;
+  std::unordered_map<black::formula, std::unordered_map<size_t, bool>> memo;
+ 
+  size_t length() const { return trace.states.size(); }
+ 
+  // Don't cares (missing proposition) and 'undef' values count as true, like
+  // in 'black check'.
+  bool check_proposition(proposition a, size_t t) const {
+    std::optional<std::string> name = a.name().to<std::string>();
+    if (!name.has_value())
+      throw std::logic_error("proposition with a non-string name");
+ 
+    if (t >= length())
+      return true;
+ 
+    const state_t &state = trace.states[t];
+    auto it = state.find(*name);
+    if (it == state.end())
+      return true;
+ 
+    black::tribool value = it->second;
+    return value == true || value == black::tribool::undef;
+  }
+ 
+  bool state_exists(size_t t) const { return t < length(); }
+ 
+  std::optional<size_t>
+  find_one(black::formula f, size_t begin, size_t end) {
+    for (size_t i = begin; i < end; ++i)
+      if (check(f, i))
+        return i;
+    return {};
+  }
+ 
+  std::optional<size_t>
+  find_one_reverse(black::formula f, size_t begin) {
+    for (size_t i = begin + 1; i-- > 0; )
+      if (check(f, i))
+        return i;
+    return {};
+  }
+ 
+  bool check_for_all(black::formula f, size_t begin, size_t end) {
+    for (size_t i = begin; i < end; ++i)
+      if (!check(f, i))
+        return false;
+    return true;
+  }
+ 
+  bool check_until(until u, size_t t) {
+    black::formula l = u.left();
+    black::formula r = u.right();
+ 
+    std::optional<size_t> rindex = find_one(r, t, std::max(t, length()));
+    if (!rindex.has_value())
+      return false;
+ 
+    return check_for_all(l, t, *rindex);
+  }
+ 
+  bool check_since(since s, size_t t) {
+    black::formula l = s.left();
+    black::formula r = s.right();
+ 
+    std::optional<size_t> rindex = find_one_reverse(r, t);
+    if (!rindex.has_value())
+      return false;
+ 
+    return check_for_all(l, *rindex + 1, t + 1);
+  }
+ 
+  bool check(black::formula f, size_t t) {
+    {
+      auto outer = memo.find(f);
+      if (outer != memo.end()) {
+        auto inner = outer->second.find(t);
+        if (inner != outer->second.end())
+          return inner->second;
+      }
+    }
+ 
+    bool result = f.match(
+      [](boolean b) {
+        return b.value();
+      },
+      [&](proposition a) {
+        return check_proposition(a, t);
+      },
+      [&](atom) -> bool { throw std::logic_error("first-order atom"); },
+      [&](quantifier) -> bool { throw std::logic_error("quantifier"); },
+      [&](equality) -> bool { throw std::logic_error("equality"); },
+      [&](comparison) -> bool { throw std::logic_error("comparison"); },
+      [&](tomorrow, formula op) {
+        return state_exists(t + 1) && check(op, t + 1);
+      },
+      [&](w_tomorrow, formula op) {
+        return !state_exists(t + 1) || check(op, t + 1);
+      },
+      [&](yesterday, formula op) {
+        return t > 0 && check(op, t - 1);
+      },
+      [&](w_yesterday, formula op) {
+        return t == 0 || check(op, t - 1);
+      },
+      [&](until u) {
+        return check_until(u, t);
+      },
+      [&](since s) {
+        return check_since(s, t);
+      },
+      [&](negation, formula op) {
+        return !check(op, t);
+      },
+      [&](conjunction, formula l, formula r) {
+        return check(l, t) && check(r, t);
+      },
+      [&](disjunction, formula l, formula r) {
+        return check(l, t) || check(r, t);
+      },
+      [&](implication, formula l, formula r) {
+        return !check(l, t) || check(r, t);
+      },
+      [&](iff, formula l, formula r) {
+        return check(l, t) == check(r, t);
+      },
+      [&](eventually, formula op) {
+        return check(U(op.sigma()->top(), op), t);
+      },
+      [&](always, formula op) {
+        return check(!F(!op), t);
+      },
+      [&](w_until, formula l, formula r) {
+        return check(G(l) || U(l, r), t);
+      },
+      [&](release, formula l, formula r) {
+        return check(!U(!l, !r), t);
+      },
+      [&](s_release, formula l, formula r) {
+        return check(!W(!l, !r), t);
+      },
+      [&](once, formula op) {
+        return check(S(op.sigma()->top(), op), t);
+      },
+      [&](historically, formula op) {
+        return check(!O(!op), t);
+      },
+      [&](triggered, formula l, formula r) {
+        return check(!S(!l, !r), t);
+      }
+    );
+ 
+    memo[f][t] = result;
+    return result;
+  }
+};
+ 
 bool embedding_sat(
-  alphabet &sigma,
   black::formula f,
-  std::vector<black::formula> &models) {
+  std::vector<trace_t> &traces) {
 
-    for (const auto &model : models) {
-      scope xi(sigma);
-      solver slv;
-      std::optional<std::chrono::seconds> timeout(600);
-
-      black::tribool res = slv.solve(xi, model && !f, false, 10, timeout);
-
-      if (res == false) {
+    for (const auto &trace : traces) {
+      trace_checker checker(trace);
+      if (checker.check(f)) {
         return true;
       }
     }
@@ -46,23 +223,23 @@ bool embedding_sat(
 
 bool black_sat(alphabet &sigma, black::formula f) {
   scope xi(sigma);
-    solver slv;
-    std::optional<std::chrono::seconds> timeout(600);
+  solver slv;
+  std::optional<std::chrono::seconds> timeout(10);
 
-    black::tribool res = slv.solve(xi, f, false, 10, timeout);
+  black::tribool res = slv.solve(xi, f, true, 50, timeout);
 
-    if (res == true){
-      return true;
-    }
-    return false;
+  if (res){
+    return true;
+  }
+  return false;
 }
 
 
 bool hybrid(  
   alphabet &sigma,
   black::formula f,
-  std::vector<black::formula> &models) {
-    if (embedding_sat(sigma, f, models) == true) {
+  std::vector<trace_t> &traces) {
+    if (embedding_sat(f, traces) == true) {
       return true;
     } else {
       return black_sat(sigma, f);
@@ -73,32 +250,46 @@ int main() {
   std::mt19937 gen(DEFAULT_RNG);
   alphabet sigma;
 
-  std::ifstream input(JSON_PATH);
+  std::ifstream input(MATRIX_PATH);
   if(!input) {
-    std::cerr << "Cannot open " << JSON_PATH << "\n";
+    std::cerr << "Cannot open " << MATRIX_PATH << "\n";
     return 1;
   }
 
   json j = json::parse(input);
 
-  // For every model in range [0, ..., NUM_MDL - 1] we transcribe its 
-  // ltl_encoding into a vector of formulas 
-  std::vector<black::formula> models_enc;
-  for (const auto &model : j.at("models")) {
-    if (models_enc.size() >= NUM_MDL){
+  // Loading a maximum of NUM_MDL traces from the ones that built the matrix
+  // and survived to the clustering
+  std::vector<trace_t> traces;
+ 
+  for (const auto &model : j.at("traces")) {
+    if (traces.size() >= NUM_MDL){
       break;
     }
 
-    auto enc = black::parse_formula(
-      sigma, model.at("ltl_encoding").get<std::string>(),
-    [](std::string const &err) {std::cerr << err << "\n"; });
+    fs::path filename = 
+        fs::path(TRACES_PATH) / model.at("file").get<std::string>();
 
-    if (!enc) {
-      std::cerr << "Error while importing the models encoding \n";
-      return 2; 
+    std::ifstream file(filename);
+    trace_t trace;
+
+    json j = json::parse(file);
+
+    for(const auto &s : j.at("model").at("states")) {
+      state_t state;
+      for (auto it = s.begin(); it != s.end(); ++it) {
+        std::string val = it.value().get<std::string>();
+        if (val == "true") {
+          state.insert({it.key(), black::tribool(true)});
+        } else {
+          state.insert({it.key(), black::tribool(false)});
+        }
+      }
+      trace.states.push_back(state);
     }
-
-    models_enc.push_back(*enc);
+    
+    trace.size = trace.states.size();
+    traces.push_back(trace);
   }
 
   // Creating 3 vectors of n elements, in which we'll save the times of 
@@ -119,7 +310,7 @@ int main() {
       // Embedding 
       std::cerr << "  embedding..." << std::endl;
       auto t0 = std::chrono::steady_clock::now();
-      embedding_sat(sigma, f, models_enc);
+      embedding_sat(f, traces);
       time_e += std::chrono::duration<double, std::nano>(
         std::chrono::steady_clock::now() - t0).count();
 
@@ -133,7 +324,7 @@ int main() {
       // Hybrid
       std::cerr << "  hybrid..." << std::endl;
       t0 = std::chrono::steady_clock::now();
-      hybrid(sigma, f, models_enc);
+      hybrid(sigma, f, traces);
       time_h += std::chrono::duration<double, std::nano>(
         std::chrono::steady_clock::now() - t0).count();
       }
