@@ -4,6 +4,8 @@
 #include <black/logic/prettyprint.hpp>
 #include <black/support/tribool.hpp>
 #include <black/internal/debug/random_formula.hpp>
+#include <cstdlib>
+#include <cstring>
 #include <nlohmann/json.hpp>
  
 #include <chrono>
@@ -11,6 +13,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include <filesystem>
@@ -22,14 +25,14 @@ namespace fs = std::filesystem;
 const std::string MATRIX_PATH = "./build/tests/embedding.json";
 const std::string TRACES_PATH = "./build/tests/json_traces/";
 
-const size_t NUM_MDL = 32;               // Number of models choosen
+const size_t NUM_TRC = 32;               // Number of models choosen
 // Numbers of formulas generated for each height
 const int NUM_FRM = 10;                 
 
 // Min to Max height, along with a fixed max number of modal operator
-const int MIN_HGT = 10;
-const int MAX_HGT = 100;
-const int DEFAULT_MDT = 25;
+const int MIN_DIM = 10;
+const int MAX_DIM = 20;
+const int MAX_MD = 12;
 
 const unsigned int DEFAULT_RNG = 17;
 const std::vector<std::string> AP = {"p", "q", "r", "s", "t"};
@@ -40,6 +43,30 @@ struct trace_t {
   size_t size;
   std::vector<state_t> states;
 };
+
+[[ noreturn ]] void help();
+std::vector<std::string> parse_ap(std::string);
+
+void help() {
+  std::cerr
+    << "\nHybrid solver which uses the embedding matrix along with black.\n"
+    << "\nUsage hybrid_solver [options]\n"
+    << "\nOptions:\n"
+    << "\t--ntraces <x> : Number of traces choosen, must be x > 0."
+    << "\n\t\t          : Default is " << NUM_TRC << "\n"
+    << "\t--nf <x>      : Number of formulas to generate for each dimension,"
+    << "\n\t\t          : must be x > 0"
+    << "\n\t\t          : Default is " << NUM_FRM << "\n"
+    << "\t--mindim <x>  : Minimum formulas dimension, must be x > 0."
+    << "\n\t\t          : Default is " << MIN_DIM << "\n"
+    << "\t--maxdim <x>  : Maximum formulas dimension, must be x > 0."
+    << "\n\t\t          : Default is " << MAX_DIM << "\n"
+    << "\t--maxmd <x>   : Minimum number of modal operators, must be x > 0."
+    << "\n\t\t          : Default is " << MAX_MD << "\n"
+    << "\t--seed <x>    : Integer used to init the random generator"
+    << "\n\t\t          : Default is " << DEFAULT_RNG << "\n";
+  exit(1);
+}
 
 
 // Class that permits implementation of a trace checker. Implementation of many
@@ -221,34 +248,102 @@ bool embedding_sat(
     return false;
   }
 
-bool black_sat(alphabet &sigma, black::formula f) {
+double black_sat(alphabet &sigma, black::formula f) {
   scope xi(sigma);
   solver slv;
-  std::optional<std::chrono::seconds> timeout(10);
+  std::optional<std::chrono::seconds> timeout(180);
+  double time;
+  auto t0 = std::chrono::steady_clock::now();
+  slv.solve(xi, f, true, 100000UL, timeout);
+  time = std::chrono::duration<double, std::nano>(
+        std::chrono::steady_clock::now() - t0).count(); 
 
-  black::tribool res = slv.solve(xi, f, true, 50, timeout);
-
-  if (res){
-    return true;
-  }
-  return false;
+  return time;
 }
 
 
-bool hybrid(  
+double hybrid(  
   alphabet &sigma,
   black::formula f,
   std::vector<trace_t> &traces) {
-    if (embedding_sat(f, traces) == true) {
-      return true;
-    } else {
-      return black_sat(sigma, f);
+    double time;
+    bool exists_trace = false;
+    auto t0 = std::chrono::steady_clock::now();
+    exists_trace = embedding_sat(f, traces);
+    time = std::chrono::duration<double, std::nano>(
+        std::chrono::steady_clock::now() - t0).count();
+    
+    if (!exists_trace) {
+      time += black_sat(sigma, f);
     }
+
+  return time;
 }
 
-int main() {
-  std::mt19937 gen(DEFAULT_RNG);
+int main(int argc, char **argv) {
+  std::mt19937 gen((std::random_device())());
   alphabet sigma;
+  int ntraces = NUM_TRC, nf = NUM_FRM;
+  int mindim = MIN_DIM, maxdim = MAX_DIM, maxmd = MAX_MD;
+  unsigned int s = DEFAULT_RNG;
+
+  int i=1;
+  while(i < argc) {
+    if(std::strcmp(argv[i], "--ntraces") == 0) {
+      try {
+        ntraces = std::stoi(argv[++i]);
+      } catch (const std::invalid_argument& e) {
+        std::cerr << "Invalid argument" << e.what() << "\n";
+        exit(1);
+      }
+    } else if (std::strcmp(argv[i], "--nf") == 0) {
+      try {
+        nf = std::stoi(argv[++i]);
+      } catch (const std::invalid_argument& e) {
+        std::cerr << "Invalid argument" << e.what() << "\n";
+        exit(1);
+      }
+    } else if (std::strcmp(argv[i], "--mindim") == 0) {
+      try {
+        mindim = std::stoi(argv[++i]);
+      } catch (const std::invalid_argument& e) {
+        std::cerr << "Invalid argument" << e.what() << "\n";
+        exit(1);
+      } 
+    } else if (std::strcmp(argv[i], "--maxdim") == 0) {
+      try {
+        maxdim = std::stoi(argv[++i]);
+      } catch (const std::invalid_argument& e) {
+        std::cerr << "Invalid argument" << e.what() << "\n";
+        exit(1);
+      }
+    } else if (std::strcmp(argv[i], "--maxmd") == 0) {
+      try {
+        maxmd = std::stoi(argv[++i]);
+      } catch (const std::invalid_argument& e) {
+        std::cerr << "Invalid argument" << e.what() << "\n";
+        exit(1);
+      }
+    } else if (std::strcmp(argv[i], "--seed") == 0) {
+      try {
+        s = std::stoul(argv[++i]);
+      } catch (const std::invalid_argument& e) {
+        std::cerr << "Invalid argument" << e.what() << "\n";
+        exit(1);
+      }
+    } else {
+      std::cerr << "Unkown argument: " << argv[i] << "\n";
+      help();
+    }
+    ++i;
+  }
+
+  if (ntraces < 1 || nf < 1 || mindim < 1 || maxdim < 1 || maxmd < 1 ) {
+    std::cerr << "Non positive arguments are not allowed.\n";
+    help();
+  }
+
+  gen.seed(s);
 
   std::ifstream input(MATRIX_PATH);
   if(!input) {
@@ -281,7 +376,7 @@ int main() {
     });
    
   for (size_t index : order) {
-    if (traces.size() >= NUM_MDL){
+    if (traces.size() >= NUM_TRC){
       break;
     }
 
@@ -312,51 +407,42 @@ int main() {
 
   // Creating 3 vectors of n elements, in which we'll save the times of 
   // respectively only embedding, only black native solver and hybrid solver
-  const int n = MAX_HGT - MIN_HGT + 1;
+  const int n = MAX_DIM - MIN_DIM + 1;
   std::vector<double> time_emb(n), time_blk(n), time_hyb(n);
 
-  for (int h = MIN_HGT; h <= MAX_HGT; ++h) {
+  for (int h = MIN_DIM; h <= MAX_DIM; ++h) {
     std::cerr << "Height: " << h << "\n";
     
     double time_e = 0, time_b = 0, time_h = 0;
 
     for (int i = 0; i < NUM_FRM; ++i) {
       alphabet sigma;
-      black::formula f = random_ltl_formula(gen, sigma, h, DEFAULT_MDT, AP);
+      black::formula f = random_ltl_formula(gen, sigma, h, MAX_MD, AP);
       std::cerr << "h=" << h << "i=" << i << " f=" << to_string(f) << std::endl;
 
       // Embedding 
-      std::cerr << "  embedding..." << std::endl;
       auto t0 = std::chrono::steady_clock::now();
       embedding_sat(f, traces);
       time_e += std::chrono::duration<double, std::nano>(
         std::chrono::steady_clock::now() - t0).count();
 
       // Black
-      std::cerr << "  black..." << std::endl;
-      t0 = std::chrono::steady_clock::now();
-      black_sat(sigma, f);
-      time_b += std::chrono::duration<double, std::nano>(
-        std::chrono::steady_clock::now() - t0).count();
+      time_b += black_sat(sigma, f);
       
       // Hybrid
-      std::cerr << "  hybrid..." << std::endl;
-      t0 = std::chrono::steady_clock::now();
-      hybrid(sigma, f, traces);
-      time_h += std::chrono::duration<double, std::nano>(
-        std::chrono::steady_clock::now() - t0).count();
-      }
+      time_h += hybrid(sigma, f, traces);
+    }
 
     // Calculating mean times
-    time_emb[h - MIN_HGT] = time_e / NUM_FRM;
-    time_blk[h - MIN_HGT] = time_b / NUM_FRM;
-    time_hyb[h - MIN_HGT] = time_h / NUM_FRM;
+    time_emb[h - MIN_DIM] = time_e / NUM_FRM;
+    time_blk[h - MIN_DIM] = time_b / NUM_FRM;
+    time_hyb[h - MIN_DIM] = time_h / NUM_FRM;
   }
 
   auto coords = [&](const std::vector<double> &v) {
     std::string s;
     for (int i = 0; i < n; ++i)
-      s += "(" + std::to_string(i + MIN_HGT) + "," + std::to_string(v[i]) + ")";
+      s += "(" + std::to_string(i + MIN_DIM) + "," + std::to_string(v[i]) + ")";
     return s;
   };
   
@@ -374,7 +460,7 @@ int main() {
       << "    title={Satisfiability},\n"
       << "    xlabel={Formula height},\n"
       << "    ylabel={Time (ns)},\n"
-      << "    xmin=" << MIN_HGT << ", xmax=" << MAX_HGT << ",\n"
+      << "    xmin=" << MIN_DIM << ", xmax=" << MAX_DIM << ",\n"
       << "    legend pos=north west,\n"
       << "    ymajorgrids=true,\n"
       << "    grid style=dashed,\n"
