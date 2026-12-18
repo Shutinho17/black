@@ -32,7 +32,7 @@ const int MAX_HGT = 100;
 const int DEFAULT_MDT = 25;
 
 const unsigned int DEFAULT_RNG = 17;
-const std::vector<std::string> AP = {"p", "q", "r"};
+const std::vector<std::string> AP = {"p", "q", "r", "s", "t"};
 
 using state_t = std::unordered_map<std::string, black::tribool>;
 
@@ -261,14 +261,32 @@ int main() {
   // Loading a maximum of NUM_MDL traces from the ones that built the matrix
   // and survived to the clustering
   std::vector<trace_t> traces;
- 
-  for (const auto &model : j.at("traces")) {
+
+  // Ordering the traces based on the number of '1' that they have in each row
+  // this helps in selecting only the best of the best of traces
+  const json &jtraces = j.at("traces");
+  const json &jmatrix = j.at("matrix");
+  std::vector<size_t> order (jtraces.size());
+  std::iota(order.begin(), order.end(), 0);
+
+  std::vector<int> one_counter (jtraces.size());
+  for (const auto &row : jmatrix) {
+    for (size_t i = 0; i < row.size(); ++i) {
+      one_counter[i] += row[i].get<int>();
+    } 
+  }
+  std::stable_sort(order.begin(), order.end(), 
+    [&](size_t a, size_t b) {
+      return one_counter[a] > one_counter[b];
+    });
+   
+  for (size_t index : order) {
     if (traces.size() >= NUM_MDL){
       break;
     }
 
     fs::path filename = 
-        fs::path(TRACES_PATH) / model.at("file").get<std::string>();
+        fs::path(TRACES_PATH) / jtraces.at(index).at("file").get<std::string>();
 
     std::ifstream file(filename);
     trace_t trace;
