@@ -4,8 +4,10 @@
 #include <black/logic/prettyprint.hpp>
 #include <black/support/tribool.hpp>
 #include <black/internal/debug/random_formula.hpp>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <nlohmann/json.hpp>
  
 #include <chrono>
@@ -17,7 +19,11 @@
 #include <string>
 #include <vector>
 #include <filesystem>
- 
+#include <sys/types.h>
+#include <unistd.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+
 using namespace black;
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -25,8 +31,9 @@ namespace fs = std::filesystem;
 const std::string MATRIX_PATH = "./build/tests/embedding.json";
 const std::string TRACES_PATH = "./build/tests/json_traces/";
 
-const size_t NUM_TRC = 32;               // Number of models choosen
-// Numbers of formulas generated for each height
+// Number of traces loaded from the matrix
+const size_t NUM_TRC = 32;
+// Numbers of formulas generated for each dimension
 const int NUM_FRM = 10;                 
 
 // Min to Max height, along with a fixed max number of modal operator
@@ -37,6 +44,8 @@ const int MAX_MD = 12;
 const unsigned int DEFAULT_RNG = 17;
 const std::vector<std::string> AP = {"p", "q", "r", "s", "t"};
 
+// Max RAM used by the black solver
+const rlim_t MEM_MB = 3072;
 using state_t = std::unordered_map<std::string, black::tribool>;
 
 struct trace_t {
@@ -234,50 +243,175 @@ private:
     return result;
   }
 };
- 
-bool embedding_sat(
+
+struct emb_result {
+  bool exists_trace;
+  size_t index;
+  double emb_ns;
+};
+
+static emb_result embedding_sat(
   black::formula f,
   std::vector<trace_t> &traces) {
+    emb_result result;
+    size_t index = 0;
+    double time;
 
+    auto t0 = std::chrono::steady_clock::now();
     for (const auto &trace : traces) {
+      ++index;
       trace_checker checker(trace);
       if (checker.check(f)) {
-        return true;
+        time = std::chrono::duration<double, std::nano>(
+            std::chrono::steady_clock::now() - t0).count();
+
+        result.emb_ns = time;
+        result.exists_trace = true;
+        result.index = index;
+        return result;
       }
     }
-    return false;
-  }
 
-double black_sat(alphabet &sigma, black::formula f) {
-  scope xi(sigma);
-  solver slv;
-  std::optional<std::chrono::seconds> timeout(180);
-  double time;
-  auto t0 = std::chrono::steady_clock::now();
-  slv.solve(xi, f, true, 100000UL, timeout);
-  time = std::chrono::duration<double, std::nano>(
-        std::chrono::steady_clock::now() - t0).count(); 
+    time = std::chrono::duration<double, std::nano>(
+            std::chrono::steady_clock::now() - t0).count();
+            
+    result.emb_ns = time;
+    result.exists_trace = false;
+    result.index = index;
+    return result;
+}
 
-  return time;
+struct blk_result {
+  std::string verdict;
+  std::string end_cause;
+  int exit_code = 2;
+  double solve_ns = 0;
+};
+
+struct son_result {
+  int exit_code = 2;
+  double solve_ns = 0;
+};
+
+blk_result black_sat(
+  alphabet &sigma, 
+  black::formula f) {
+    blk_result result;
+
+    int fd[2];
+    if (pipe(fd) != 0){
+      result.verdict = "UNKNOWN";
+      result.end_cause = "crash";
+      result.exit_code = 4;
+      result.solve_ns = 0;
+      return result; 
+    }
+
+
+    pid_t pid = fork();
+    if (pid<0) {
+      close(fd[0]);
+      close(fd[1]);
+      result.verdict = "UNKNOWN";
+      result.end_cause = "crash";
+      result.exit_code = 4;
+      result.solve_ns = 0;
+      return result;
+    } else if (pid == 0) {
+      close(fd[0]);
+      
+      // Setting maximum bytes of RAM that the son can use
+      rlim_t limit = MEM_MB * 1024ULL * 1024ULL;
+      struct rlimit rl{limit, limit};
+      if (setrlimit(RLIMIT_AS, &rl) != 0) {
+        close(fd[1]);
+        _exit(1);
+      }
+
+      son_result sresult;
+      try {
+        scope xi(sigma);
+        solver slv;
+        std::optional<std::chrono::seconds> timeout(180);
+        double time;
+
+        auto t0 = std::chrono::steady_clock::now();
+        black::tribool ans = slv.solve(xi, f, true, 1000000UL, timeout);
+        time = std::chrono::duration<double, std::nano>(
+          std::chrono::steady_clock::now() - t0).count();
+        if (ans == true){
+          sresult.exit_code = 1;
+        } else if (ans == false) {
+          sresult.exit_code = 0;
+        } else {
+          sresult.exit_code = 2;
+        }
+        sresult.solve_ns = time;
+      } catch (const std::bad_alloc &) {
+        sresult.exit_code = 3;
+      } catch (...) {
+        sresult.exit_code = 4;
+      }
+
+      ssize_t res = write(fd[1], &sresult, sizeof(son_result));
+      (void)res;
+      _exit(0);
+    }
+
+    close(fd[1]);
+    son_result sresult;
+    ssize_t res = read(fd[0], &sresult, sizeof(son_result));
+    close(fd[0]);
+    (void)res;
+
+    result.exit_code = sresult.exit_code;
+    result.solve_ns = sresult.solve_ns;
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+
+    switch (result.exit_code) {
+      case 0:
+        result.verdict = "UNSAT";
+        result.end_cause = "ok";
+        return result;
+      case 1:
+        result.verdict = "SAT";
+        result.end_cause = "ok";
+        return result;
+      case 2:
+        result.verdict = "UNKNOWN";
+        result.end_cause = "timeout";
+        return result;
+      case 3:
+        result.verdict = "UNKNOWN";
+        result.end_cause = "memory";
+        return result;
+      case 4:
+        result.verdict = "UNKNOWN";
+        result.end_cause = "crash";
+        return result;
+    }
+
+    // It shouldn't arrive here, however if it does is for a problem in child
+    // process creation, thus the result will be considered a crash
+    result.verdict = "UNKNOWN";
+    result.end_cause = "crash";
+    result.exit_code = 4;
+    result.solve_ns = 0;
+    return result;
 }
 
 
 double hybrid(  
-  alphabet &sigma,
-  black::formula f,
-  std::vector<trace_t> &traces) {
-    double time;
-    bool exists_trace = false;
-    auto t0 = std::chrono::steady_clock::now();
-    exists_trace = embedding_sat(f, traces);
-    time = std::chrono::duration<double, std::nano>(
-        std::chrono::steady_clock::now() - t0).count();
-    
-    if (!exists_trace) {
-      time += black_sat(sigma, f);
-    }
+  emb_result &result_e,
+  blk_result &result_b) {
 
-  return time;
+    if (result_e.exists_trace) {
+      return result_e.emb_ns;
+    } else {
+      return result_e.emb_ns + result_b.solve_ns;
+    }
 }
 
 int main(int argc, char **argv) {
@@ -376,7 +510,7 @@ int main(int argc, char **argv) {
     });
    
   for (size_t index : order) {
-    if (traces.size() >= NUM_TRC){
+    if (traces.size() >= (unsigned long)ntraces){
       break;
     }
 
@@ -407,42 +541,43 @@ int main(int argc, char **argv) {
 
   // Creating 3 vectors of n elements, in which we'll save the times of 
   // respectively only embedding, only black native solver and hybrid solver
-  const int n = MAX_DIM - MIN_DIM + 1;
+  const int n = maxdim - mindim + 1;
   std::vector<double> time_emb(n), time_blk(n), time_hyb(n);
 
-  for (int h = MIN_DIM; h <= MAX_DIM; ++h) {
-    std::cerr << "Height: " << h << "\n";
-    
+  for (int h = mindim; h <= maxdim; ++h) {
+    std::cerr << "Dimension: " << h << "\n";
+    emb_result result_e;
+    blk_result result_b;
+
     double time_e = 0, time_b = 0, time_h = 0;
 
-    for (int i = 0; i < NUM_FRM; ++i) {
+    for (int i = 0; i < nf; ++i) {
       alphabet sigma;
-      black::formula f = random_ltl_formula(gen, sigma, h, MAX_MD, AP);
-      std::cerr << "h=" << h << "i=" << i << " f=" << to_string(f) << std::endl;
+      black::formula f = random_ltl_formula(gen, sigma, h, maxmd, AP);
+      std::cerr << "h= " << h << "i= " << i << std::endl;
 
       // Embedding 
-      auto t0 = std::chrono::steady_clock::now();
-      embedding_sat(f, traces);
-      time_e += std::chrono::duration<double, std::nano>(
-        std::chrono::steady_clock::now() - t0).count();
+      result_e = embedding_sat(f, traces);
+      time_e += result_e.emb_ns;
 
       // Black
-      time_b += black_sat(sigma, f);
-      
+      result_b = black_sat(sigma, f);
+      time_b += result_b.solve_ns;
+
       // Hybrid
-      time_h += hybrid(sigma, f, traces);
+      time_h += hybrid(result_e, result_b);
     }
 
     // Calculating mean times
-    time_emb[h - MIN_DIM] = time_e / NUM_FRM;
-    time_blk[h - MIN_DIM] = time_b / NUM_FRM;
-    time_hyb[h - MIN_DIM] = time_h / NUM_FRM;
+    time_emb[h - mindim] = time_e / nf;
+    time_blk[h - mindim] = time_b / nf;
+    time_hyb[h - mindim] = time_h / nf;
   }
 
   auto coords = [&](const std::vector<double> &v) {
     std::string s;
     for (int i = 0; i < n; ++i)
-      s += "(" + std::to_string(i + MIN_DIM) + "," + std::to_string(v[i]) + ")";
+      s += "(" + std::to_string(i + mindim) + "," + std::to_string(v[i]) + ")";
     return s;
   };
   
@@ -460,7 +595,7 @@ int main(int argc, char **argv) {
       << "    title={Satisfiability},\n"
       << "    xlabel={Formula height},\n"
       << "    ylabel={Time (ns)},\n"
-      << "    xmin=" << MIN_DIM << ", xmax=" << MAX_DIM << ",\n"
+      << "    xmin=" << mindim << ", xmax=" << maxdim << ",\n"
       << "    legend pos=north west,\n"
       << "    ymajorgrids=true,\n"
       << "    grid style=dashed,\n"
