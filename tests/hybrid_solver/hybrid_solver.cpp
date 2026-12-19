@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <ios>
 #include <new>
 #include <nlohmann/json.hpp>
  
@@ -19,6 +20,7 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include <iomanip>
 #include <sys/types.h>
 #include <unistd.h>
 #include <sys/resource.h>
@@ -30,11 +32,16 @@ namespace fs = std::filesystem;
 
 const std::string MATRIX_PATH = "./build/tests/embedding.json";
 const std::string TRACES_PATH = "./build/tests/json_traces/";
+const std::string RESULT_PATH = "./benchmarks/embedding_matrix/";
+
+// CSV header
+const std::string CSV_HEADER = 
+  "dim,index,witness,scanned,verdict,cause,emb_ns,blk_ns";
 
 // Number of traces loaded from the matrix
 const size_t NUM_TRC = 32;
 // Numbers of formulas generated for each dimension
-const int NUM_FRM = 10;                 
+const int NUM_FRM = 5;                 
 
 // Min to Max height, along with a fixed max number of modal operator
 const int MIN_DIM = 10;
@@ -250,7 +257,7 @@ struct emb_result {
   double emb_ns;
 };
 
-static emb_result embedding_sat(
+emb_result embedding_sat(
   black::formula f,
   std::vector<trace_t> &traces) {
     emb_result result;
@@ -332,7 +339,7 @@ blk_result black_sat(
       try {
         scope xi(sigma);
         solver slv;
-        std::optional<std::chrono::seconds> timeout(180);
+        std::optional<std::chrono::seconds> timeout(5);
         double time;
 
         auto t0 = std::chrono::steady_clock::now();
@@ -403,7 +410,7 @@ blk_result black_sat(
 }
 
 
-double hybrid(  
+/*double hybrid(  
   emb_result &result_e,
   blk_result &result_b) {
 
@@ -412,7 +419,22 @@ double hybrid(
     } else {
       return result_e.emb_ns + result_b.solve_ns;
     }
-}
+}*/
+
+void csv_writer(
+  std::ofstream &csv,
+  emb_result &result_e,
+  blk_result &result_b,
+  int n,
+  int i) {
+    csv << n << "," << i << "," << result_e.exists_trace << "," 
+    << result_e.index << "," << result_b.verdict << "," << result_b.end_cause
+    << "," << std::fixed  << std::setprecision(3) << result_e.emb_ns << "," 
+    << result_b.solve_ns  << "\n";
+    csv.unsetf(std::ios::floatfield);
+    csv.flush();
+} 
+
 
 int main(int argc, char **argv) {
   std::mt19937 gen((std::random_device())());
@@ -420,6 +442,7 @@ int main(int argc, char **argv) {
   int ntraces = NUM_TRC, nf = NUM_FRM;
   int mindim = MIN_DIM, maxdim = MAX_DIM, maxmd = MAX_MD;
   unsigned int s = DEFAULT_RNG;
+  fs::path csv_path = fs::path(RESULT_PATH) / "result_formulas.csv";
 
   int i=1;
   while(i < argc) {
@@ -539,74 +562,45 @@ int main(int argc, char **argv) {
     traces.push_back(trace);
   }
 
+  fs::create_directory(RESULT_PATH);  
+  std::ofstream csv(csv_path, std::ios::out);
+  if (!csv) {
+    std::cerr << "Cannot open: " << csv_path << "\n";
+    exit(1);
+  }
+  csv << CSV_HEADER << "\n";
+  csv.flush();
+
   // Creating 3 vectors of n elements, in which we'll save the times of 
   // respectively only embedding, only black native solver and hybrid solver
   const int n = maxdim - mindim + 1;
   std::vector<double> time_emb(n), time_blk(n), time_hyb(n);
 
-  for (int h = mindim; h <= maxdim; ++h) {
-    std::cerr << "Dimension: " << h << "\n";
+  for (int n = mindim; n <= maxdim; ++n) {
+    std::cerr << "Dimension: " << n << "\n";
     emb_result result_e;
     blk_result result_b;
 
-    double time_e = 0, time_b = 0, time_h = 0;
-
     for (int i = 0; i < nf; ++i) {
       alphabet sigma;
-      black::formula f = random_ltl_formula(gen, sigma, h, maxmd, AP);
-      std::cerr << "h= " << h << "i= " << i << std::endl;
+      black::formula f = random_ltl_formula(gen, sigma, n, maxmd, AP);
+      if ((n % 25) == 0) {
+        std::cerr << (n/nf) * 100 << "/n";
+      }
 
       // Embedding 
       result_e = embedding_sat(f, traces);
-      time_e += result_e.emb_ns;
 
       // Black
       result_b = black_sat(sigma, f);
-      time_b += result_b.solve_ns;
 
       // Hybrid
-      time_h += hybrid(result_e, result_b);
+      //hybrid(result_e, result_b);
+
+      csv_writer(csv, result_e, result_b, n, i);
     }
 
-    // Calculating mean times
-    time_emb[h - mindim] = time_e / nf;
-    time_blk[h - mindim] = time_b / nf;
-    time_hyb[h - mindim] = time_h / nf;
   }
 
-  auto coords = [&](const std::vector<double> &v) {
-    std::string s;
-    for (int i = 0; i < n; ++i)
-      s += "(" + std::to_string(i + mindim) + "," + std::to_string(v[i]) + ")";
-    return s;
-  };
-  
-  std::string s_emb = coords(time_emb);
-  std::string s_blk = coords(time_blk);
-  std::string s_hyb = coords(time_hyb);
- 
-  std::cout << "Embedding:\n" << s_emb << "\n\n";
-  std::cout << "BLACK:\n" << s_blk << "\n\n";
-  std::cout << "Hybrid:\n" << s_hyb << "\n";
- 
-  std::ofstream out("hybrid_sat.tex");
-  out << "\\begin{tikzpicture}\n"
-      << "\\begin{axis}[\n"
-      << "    title={Satisfiability},\n"
-      << "    xlabel={Formula height},\n"
-      << "    ylabel={Time (ns)},\n"
-      << "    xmin=" << mindim << ", xmax=" << maxdim << ",\n"
-      << "    legend pos=north west,\n"
-      << "    ymajorgrids=true,\n"
-      << "    grid style=dashed,\n"
-      << "]\n"
-      << "\\addplot[color=blue, mark=square] coordinates {" << s_emb << "};\n"
-      << "\\addplot[color=red, mark=square] coordinates {" << s_blk << "};\n"
-      << "\\addplot[color=green, mark=square] coordinates {" << s_hyb << "};\n"
-      << "\\legend{embedding, black, hybrid}\n"
-      << "\\end{axis}\n"
-      << "\\end{tikzpicture}\n";
- 
   return 0;
-
 }
