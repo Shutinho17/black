@@ -4,13 +4,12 @@
 #include <black/logic/prettyprint.hpp>
 #include <black/support/tribool.hpp>
 #include <black/internal/debug/random_formula.hpp>
+
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <ios>
-#include <new>
-#include <nlohmann/json.hpp>
- 
+#include <new> 
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -26,6 +25,7 @@
 #include <sys/resource.h>
 #include <sys/wait.h>
 
+#include <nlohmann/json.hpp>
 using namespace black;
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -34,9 +34,9 @@ const std::string MATRIX_PATH = "./build/tests/embedding.json";
 const std::string TRACES_PATH = "./build/tests/json_traces/";
 const std::string RESULT_PATH = "./benchmarks/embedding_matrix/";
 
-// CSV header
-const std::string CSV_HEADER = 
-  "dim,index,witness,scanned,verdict,cause,emb_ns,blk_ns";
+// CSV header for formulas results
+const std::string RES_HEADER = 
+  "dim,index,witness,scanned,verdict,cause,emb_ns,blk_ns,hyb_ns";
 
 // Number of traces loaded from the matrix
 const size_t NUM_TRC = 32;
@@ -409,8 +409,7 @@ blk_result black_sat(
     return result;
 }
 
-
-/*double hybrid(  
+double hybrid(  
   emb_result &result_e,
   blk_result &result_b) {
 
@@ -419,22 +418,39 @@ blk_result black_sat(
     } else {
       return result_e.emb_ns + result_b.solve_ns;
     }
-}*/
+}
 
-void csv_writer(
+void res_writer(
   std::ofstream &csv,
   emb_result &result_e,
   blk_result &result_b,
+  double time_h,
   int n,
   int i) {
     csv << n << "," << i << "," << result_e.exists_trace << "," 
     << result_e.index << "," << result_b.verdict << "," << result_b.end_cause
     << "," << std::fixed  << std::setprecision(3) << result_e.emb_ns << "," 
-    << result_b.solve_ns  << "\n";
+    << result_b.solve_ns  << "," << time_h <<"\n";
     csv.unsetf(std::ios::floatfield);
     csv.flush();
 } 
 
+json serialize_par(
+  int ntraces,
+  int nf,
+  int mindim,
+  int maxdim,
+  int maxmd,
+  unsigned int seed) {
+    return {
+      {"ntraces", ntraces},
+      {"nf", nf},
+      {"mindim", mindim},
+      {"maxdim", maxdim},
+      {"maxmd", maxmd},
+      {"seed", seed},
+    };
+}
 
 int main(int argc, char **argv) {
   std::mt19937 gen((std::random_device())());
@@ -442,7 +458,8 @@ int main(int argc, char **argv) {
   int ntraces = NUM_TRC, nf = NUM_FRM;
   int mindim = MIN_DIM, maxdim = MAX_DIM, maxmd = MAX_MD;
   unsigned int s = DEFAULT_RNG;
-  fs::path csv_path = fs::path(RESULT_PATH) / "result_formulas.csv";
+  fs::path res_path = fs::path(RESULT_PATH) / "result_formulas.csv";
+  fs::path par_path = fs::path(RESULT_PATH) / "parameters.json";
 
   int i=1;
   while(i < argc) {
@@ -563,13 +580,17 @@ int main(int argc, char **argv) {
   }
 
   fs::create_directory(RESULT_PATH);  
-  std::ofstream csv(csv_path, std::ios::out);
-  if (!csv) {
-    std::cerr << "Cannot open: " << csv_path << "\n";
+  std::ofstream res_csv(res_path, std::ios::out);
+  if (!res_csv) {
+    std::cerr << "Cannot open: " << res_path << "\n";
     exit(1);
   }
-  csv << CSV_HEADER << "\n";
-  csv.flush();
+  res_csv << RES_HEADER << "\n";
+  res_csv.flush();
+
+  json p = serialize_par(ntraces, nf, mindim, maxdim, maxdim, s);
+  std::ofstream par_js(par_path, std::ios::out);
+  par_js << p.dump(2);
 
   // Creating 3 vectors of n elements, in which we'll save the times of 
   // respectively only embedding, only black native solver and hybrid solver
@@ -578,6 +599,8 @@ int main(int argc, char **argv) {
 
   for (int n = mindim; n <= maxdim; ++n) {
     std::cerr << "Dimension: " << n << "\n";
+
+    double time_h;
     emb_result result_e;
     blk_result result_b;
 
@@ -595,9 +618,9 @@ int main(int argc, char **argv) {
       result_b = black_sat(sigma, f);
 
       // Hybrid
-      //hybrid(result_e, result_b);
+      time_h = hybrid(result_e, result_b);
 
-      csv_writer(csv, result_e, result_b, n, i);
+      res_writer(res_csv, result_e, result_b, time_h, n, i);
     }
 
   }
