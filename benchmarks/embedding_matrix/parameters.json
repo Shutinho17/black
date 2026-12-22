@@ -1,0 +1,8 @@
+{
+  "maxdim": 100,
+  "maxmd": 100,
+  "mindim": 10,
+  "nf": 100,
+  "ntraces": 32,
+  "seed": 17
+}

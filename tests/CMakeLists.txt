@@ -36,10 +36,6 @@ add_executable(random_formulas_generator
         formulas_generators/random_formulas/random_formulas_generator.cpp)
 target_link_libraries(random_formulas_generator PRIVATE black)
 
-add_executable(random_models_generator
-        formulas_generators/random_models/random_models_generator.cpp)
-target_link_libraries(random_models_generator PRIVATE black)
-
 add_executable(random_traces_generator
         formulas_generators/random_traces/random_traces_generator.cpp)
 target_link_libraries(random_traces_generator PRIVATE black)
@@ -51,6 +47,10 @@ target_link_libraries(semantic_embedding PRIVATE black)
 add_executable(hybrid_solver
         hybrid_solver/hybrid_solver.cpp)
 target_link_libraries(hybrid_solver PRIVATE black) 
+
+add_executable(hybrid_stats
+        hybrid_solver/hybrid_stats.cpp)
+target_link_libraries(hybrid_stats PRIVATE black) 
 
 add_custom_target(ltlfmt
   DEPENDS lia lra euf euflia)
@@ -78,7 +78,7 @@ target_link_libraries(rts PRIVATE black fmt::fmt)
 
 set_target_properties(
   crscounter_generator random_formulas_generator ltlfmt lia lra euf euflia rts
-  random_models_generator semantic_embedding hybrid_solver random_traces_generator
+  semantic_embedding hybrid_solver random_traces_generator hybrid_stats
   PROPERTIES 
   EXCLUDE_FROM_ALL TRUE
 )

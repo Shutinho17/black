@@ -41,12 +41,12 @@ const std::string RES_HEADER =
 // Number of traces loaded from the matrix
 const size_t NUM_TRC = 32;
 // Numbers of formulas generated for each dimension
-const int NUM_FRM = 5;                 
+const int NUM_FRM = 100;                 
 
 // Min to Max height, along with a fixed max number of modal operator
 const int MIN_DIM = 10;
-const int MAX_DIM = 20;
-const int MAX_MD = 12;
+const int MAX_DIM = 100;
+const int MAX_MD = 33;
 
 const unsigned int DEFAULT_RNG = 17;
 const std::vector<std::string> AP = {"p", "q", "r", "s", "t"};
@@ -339,7 +339,7 @@ blk_result black_sat(
       try {
         scope xi(sigma);
         solver slv;
-        std::optional<std::chrono::seconds> timeout(5);
+        std::optional<std::chrono::seconds> timeout(15);
         double time;
 
         auto t0 = std::chrono::steady_clock::now();
@@ -607,8 +607,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < nf; ++i) {
       alphabet sigma;
       black::formula f = random_ltl_formula(gen, sigma, n, maxmd, AP);
-      if ((n % 25) == 0) {
-        std::cerr << (n/nf) * 100 << "/n";
+      if ((i + 1) % (nf/4) == 0) {
+        std::cerr << ((i + 1) * 100 / nf) << "%\n";
       }
 
       // Embedding 
@@ -621,8 +621,10 @@ int main(int argc, char **argv) {
       time_h = hybrid(result_e, result_b);
 
       res_writer(res_csv, result_e, result_b, time_h, n, i);
+
     }
 
+    std::cout << "\033[2J\033[H" << std::flush;
   }
 
   return 0;
