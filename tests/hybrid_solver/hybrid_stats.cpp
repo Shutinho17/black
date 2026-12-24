@@ -193,7 +193,7 @@ int main() {
   std::string s_blk = coords(mean_blk);
   std::string s_hyb = coords(mean_hyb);
 
-  // MEANS
+  // Means
   fs::path mean_path = fs::path(PLOTS_PATH) / "means.tex";
   std::ofstream out(mean_path, std::ios::out);
   if (!out) {
@@ -203,7 +203,7 @@ int main() {
   write_plot(out, s_emb, s_blk, s_hyb, mindim, maxdim);
   out.close();
 
-  // MEDIANS
+  // Medians
   s_emb = coords(med_emb);
   s_blk = coords(med_blk);
   s_hyb = coords(med_hyb);
@@ -220,9 +220,8 @@ int main() {
   // In this section there will be every consideration about the:
   //    - Hit Rate % (how many times x dimension we found a trace)
   //    - Win Rate % (how many times x dimension we beat black)
-  //    - PAR-2
-  //    - PAR-10
-  //    - Other considerations
+  //    - Global Geometrical Speedup (black vs hybrid)
+  //    - Geometrical Speedup x dimension
 
   // Hit rate & Win rate
   std::vector<int> witness_counter(inter, 0);
@@ -273,7 +272,7 @@ int main() {
   
   out.close();
 
-  std::string s_winper = coords(hit_percentage);
+  std::string s_winper = coords(win_percentage);
   fs::path win_path = fs::path(PLOTS_PATH) / "win.tex";
   out.open(win_path, std::ios::out);
   if (!out) {
@@ -325,6 +324,55 @@ int main() {
       << "\\legend{embedding}\n"
       << "\\end{axis}\n"
       << "\\end{tikzpicture}\n";
+
+  out.close();
+
+  // Global GS and GS x dimension
+  std::vector<double> dim_gs(inter);
+  double global_counter = 0.0, global_gs;
+
+  for (int i = 0; i < inter; ++i) {
+    double dim_counter = 0.0;
+    for (int n = 0; n < nf; ++n) {
+      int ri = i * nf + n;
+
+      double speedup = rows[ri].blk_ns / rows[ri].hyb_ns; 
+      dim_counter += std::log(speedup);
+      global_counter += std::log(speedup); 
+    }
+
+    dim_gs[i] = std::exp(dim_counter / nf);
+  }
+
+  global_gs = std::exp(global_counter/ (inter * nf));
+  std::cout << "hybrid è circa: "<< global_gs <<" volte piu' veloce di black\n";
+
+  std::string s_gms = coords(dim_gs);
+  fs::path gms_path = fs::path(PLOTS_PATH) / "gms.tex";
+  out.open(gms_path, std::ios::out);
+  if (!out) {
+      std::cerr << "Cannot open: " << gms_path << "\n";
+      return 1;
+  }
+
+  out << "\\begin{tikzpicture}\n"
+      << "\\begin{axis}[\n"
+      << "    title={Geometric Mean Speedup per Dimension},\n"
+      << "    xlabel={Formula dimension},\n"
+      << "    ylabel={GMS},\n"
+      << "    xmin=" << mindim << ", xmax=" << maxdim << ",\n"
+      << "    legend pos=north west,\n"
+      << "    ymajorgrids=true,\n"
+      << "    grid style=dashed,\n"
+      << "]\n"
+      << "\\addplot[color=blue, mark=square] coordinates {" << s_gms << "};\n"
+      << "\\addplot[color=red, dashed, domain=" << mindim << ":" << maxdim  
+      << "]  {1};\n"
+      << "\\legend{Hybrid speedup, Equal performance}\n"
+      << "\\end{axis}\n"
+      << "\\end{tikzpicture}\n";
+
+  out.close();
 
   return 0;
 }
